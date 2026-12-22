@@ -28,3 +28,7 @@ npm run build
 
 - 아이디어와 프롬프트: [Pradeep Kapoor의 X 게시물](https://x.com/pradeepXkapoor/status/2135257487913910450)
 - [Three.js](https://threejs.org) r170 (MIT)
+
+## 다른 작품
+
+- [살아있는 풍경화](living-painting/): 붓터치로 그려지는 가을, 봄, 겨울 3D 풍경화
