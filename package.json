@@ -1,0 +1,7 @@
+{
+  "name": "one-square-metre-meadow",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": { "build": "node build.mjs" },
+  "devDependencies": { "esbuild": "^0.25.0", "three": "0.170.0" }
+}

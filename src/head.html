@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="ko" style="color-scheme:dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>1제곱미터의 초원</title>
+<meta name="claude:search" content="세 가지 장면이 있는 인터랙티브 Three.js 초원 디오라마. 마우스나 터치로 풀을 쓸어 바람을 일으키고, 빨래를 당기고, 서리를 녹여 꽃을 피우고, 소용돌이로 단풍 씨앗을 띄운다. Interactive WebGL grass meadow with wind, cloth, frost and maple seeds.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=Gowun+Dodum&display=swap">
+<style>
+:root{--ink:#fbf6e6;--bg:#1a240d;--serif:'Gowun Batang','Nanum Myeongjo',AppleMyungjo,Batang,serif;--sans:'Gowun Dodum','Apple SD Gothic Neo','Malgun Gothic',sans-serif}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--bg);color:var(--ink);font:16px/1.5 var(--sans)}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:block;cursor:grab}
+canvas.held{cursor:grabbing}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;min-width:44px;height:44px;display:grid;place-items:center;border-radius:22px;padding:0}
+button:hover{background:#ffffff1f}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+header{position:fixed;top:0;left:0;right:0;padding:clamp(10px,3vw,32px);display:flex;justify-content:space-between;align-items:center;pointer-events:none}
+header>*{pointer-events:auto}
+header b{font:700 clamp(17px,2.2vw,22px) var(--serif);pointer-events:none}
+#tools{display:flex;gap:4px}
+#foot{position:fixed;left:0;right:0;bottom:clamp(14px,3.6vh,36px);text-align:center;pointer-events:none;text-shadow:0 1px 14px #0009}
+#foot h1{font:700 clamp(30px,4vw,42px)/1.15 var(--serif);margin:0 0 6px;text-wrap:balance}
+#foot p{margin:0 16px 22px;word-break:keep-all;text-wrap:balance}
+nav{display:inline-flex;gap:6px;padding:7px;border:1px solid #ffffff38;border-radius:34px;background:#0000004d;pointer-events:auto}
+nav button{height:48px;min-width:48px;border-radius:24px}
+nav button[aria-current=true]{background:var(--ink);color:#1c2210}
+#panel{position:fixed;right:clamp(10px,3vw,32px);top:clamp(64px,10vw,96px);width:min(280px,calc(100vw - 20px));padding:18px;border-radius:18px;background:#12160ef0;border:1px solid #ffffff2e}
+#panel[hidden]{display:none}
+#panel label{display:block;margin-bottom:12px}
+#panel input{width:100%;height:32px;accent-color:#e8d58a;margin:0}
+#panel button{width:100%;border:1px solid #ffffff40;margin-top:8px}
+#msg{position:fixed;inset:0;display:grid;place-items:center;padding:24px;text-align:center;pointer-events:none}
+#msg:empty{display:none}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="바람에 흔들리는 3D 잔디밭. 드래그하면 반응합니다."></canvas>
+<header><b>1제곱미터의 초원</b>
+<div id="tools">
+<button id="snd" aria-label="바람 소리 켜기" aria-pressed="false"></button>
+<button id="pau" aria-label="일시정지"></button>
+<button id="cam" aria-label="화면 저장" hidden><svg viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.6"/></svg></button>
+<button id="set" aria-label="설정" aria-expanded="false" aria-controls="panel"><svg viewBox="0 0 24 24"><path d="M3 8h9m5 0h4M3 16h3m5 0h10"/><circle cx="14.5" cy="8" r="2.4"/><circle cx="8.5" cy="16" r="2.4"/></svg></button>
+<button id="ful" aria-label="전체 화면"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+</div></header>
+<div id="panel" hidden>
+<label for="den">풀 밀도 <input id="den" type="range" min="20" max="100" value="100"></label>
+<label for="win">바람 세기 <input id="win" type="range" min="0" max="200" value="100"></label>
+<button id="rev">바람 방향 뒤집기</button>
+<button id="res">장면 처음부터</button>
+</div>
+<div id="foot"><h1 id="ttl">빨래하는 날</h1><p id="sub">풀밭을 쓸거나 빨래를 당겨 보세요.</p>
+<nav aria-label="장면">
+<button id="prv" aria-label="이전 장면"><svg viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6"/></svg></button>
+<button data-s="0" aria-label="빨래하는 날"><svg viewBox="0 0 24 24"><path d="M2 6c7 2 13 2 20 0M6 7l-1 12c5-1 9 1 14 0L18 7M6 4v5M18 4v5"/></svg></button>
+<button data-s="1" aria-label="서리 녹는 길"><svg viewBox="0 0 24 24"><path d="M12 2v20M3.3 7l17.4 10M3.3 17L20.7 7M9 3.5l3 3 3-3M9 20.500l3-3 3 3M3.500 11l4-1.500-.7-4M20.500 13l-4 1.500.7 4M3.500 13l4 1.500-.7 4M20.500 11l-4-1.500.7-4"/></svg></button>
+<button data-s="2" aria-label="씨앗 보관소"><svg viewBox="0 0 24 24"><path d="M12 19C3 15 1 9 4 6s8 3 8 13zM12 19c9-4 11-10 8-13s-8 3-8 13zM12 19C9 15 7 12 6 9M12 19c3-4 5-7 6-10"/></svg></button>
+<button id="nxt" aria-label="다음 장면"><svg viewBox="0 0 24 24"><path d="M10 6l6 6-6 6"/></svg></button>
+</nav></div>
+<div id="msg" role="status"></div>
