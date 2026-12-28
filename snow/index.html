@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>눈 눌림 실험실</title>
+<meta name="claude:search" content="Interactive real-time deformable snow experiment in Korean. Drag a persimmon-coloured ball through a snowfield at dawn: it presses a trench, pushes up a lumpy rim, and steep walls slump. Sliders set sink depth, rim height, angle of repose and sun height; grid and height views show the height map underneath. Also: snow deformation shader, heightmap snow tracks, WebGL three.js VFX demo.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light;--ink:#14203a;--soft:#53607a;--line:#d5dbe6;--ball:#d9480f}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;display:flex;background:#fff;color:var(--ink);font:16px/1.5 "IBM Plex Sans KR","Apple SD Gothic Neo","Malgun Gothic",sans-serif;overflow:hidden}
+button,input{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--ball);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+@media(max-width:860px){body{flex-direction:column}}
+</style>
+</head>
+<body>
+<style>
+main{flex:1;position:relative;background:#8fa9d6;min-height:0}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+#hint{position:absolute;left:20px;top:16px;margin:0;padding:7px 12px;border-radius:6px;background:#fff;font-weight:500;pointer-events:none}
+#scale{position:absolute;left:20px;bottom:18px;width:min(280px,70%);background:#fff;padding:10px 12px;border-radius:6px;font-size:14px}
+#scale i{display:block;height:10px;border-radius:5px;background:linear-gradient(90deg,#0b2a8f,#3f8ae0,#e9edf3 58%,#f08a3c,#c22e05)}
+#scale span{display:flex;justify-content:space-between}
+#fail{position:absolute;inset:auto 20px 20px;background:#fff;padding:14px;border-radius:6px}
+[hidden]{display:none!important}
+</style>
+<main>
+  <canvas id="c" tabindex="0" aria-label="눈밭. 끌면 공이 따라오고, 방향키로도 굴릴 수 있습니다"></canvas>
+  <p id="hint">눈밭을 끌면 공이 따라옵니다</p>
+  <div id="scale" hidden><i></i><span><b>파임</b><b>그대로</b><b>솟음</b></span></div>
+  <p id="fail" hidden></p>
+</main>
+<style>
+aside{width:320px;padding:22px 20px;overflow-y:auto;display:grid;grid-auto-rows:max-content;gap:18px;align-content:start}
+h1{font-size:32px;line-height:1.05;margin:0;letter-spacing:-.02em}
+.seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;border:1.5px solid var(--ink);border-radius:6px;overflow:hidden}
+.seg button{border:0;background:#fff;min-height:44px;cursor:pointer;padding:0 6px}
+.seg button+button{border-left:1.5px solid var(--ink)}
+.seg button[aria-pressed=true]{background:var(--ink);color:#fff}
+.seg button:focus-visible{outline-offset:-4px}
+.sl label{display:flex;justify-content:space-between;font-weight:500}
+.sl output{font-variant-numeric:tabular-nums;color:var(--soft)}
+.sl input{width:100%;height:32px;margin:0;accent-color:var(--ball);display:block;cursor:pointer}
+.act{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.act button{min-height:46px;border-radius:6px;border:1.5px solid var(--ink);background:#fff;cursor:pointer;font-weight:500}
+.act button:first-child{background:var(--ball);border-color:var(--ball);color:#fff}
+small{font-size:14px;color:var(--soft);line-height:1.55}
+@media(max-width:860px){
+ aside{width:100%;max-height:48%;grid-template-columns:1fr 1fr;gap:12px 20px;padding:14px 16px;align-items:end}
+ h1{font-size:24px;align-self:center}small{grid-column:1/-1}}
+@media(max-width:480px){aside{gap:10px 14px}.wide{grid-column:1/-1}h1{grid-column:1/-1}}
+</style>
+<aside>
+  <h1>눈 눌림 실험실</h1>
+  <div class="seg wide" id="views" role="group" aria-label="보기">
+    <button data-v="0" aria-pressed="true">눈</button><button data-v="1" aria-pressed="false">격자</button><button data-v="2" aria-pressed="false">높이</button>
+  </div>
+  <div class="seg wide" id="kinds" role="group" aria-label="눈 종류">
+    <button data-k="powder">가루눈</button><button data-k="fresh">새 눈</button><button data-k="wet">젖은 눈</button>
+  </div>
+  <div class="act wide"><button id="drop">공 떨어뜨리기</button><button id="clear">새 눈 덮기</button></div>
+  <div class="sl"><label for="sink">눌림 깊이 <output id="sink-o"></output></label><input type="range" id="sink" min="4" max="36" step="1" value="25"></div>
+  <div class="sl"><label for="rim">가장자리 높이 <output id="rim-o"></output></label><input type="range" id="rim" min="0" max="24" step="1" value="12"></div>
+  <div class="sl"><label for="rep">무너지는 각도 <output id="rep-o"></output></label><input type="range" id="rep" min="12" max="75" step="1" value="46"></div>
+  <div class="sl"><label for="sun">해 높이 <output id="sun-o"></output></label><input type="range" id="sun" min="7" max="60" step="1" value="17"></div>
+  <small>오른쪽 버튼이나 Shift를 누르고 끌면 시점이 돌아갑니다. 휠로 확대하고, 터치에서는 두 손가락을 씁니다. 방향키는 공 굴리기, Space는 떨어뜨리기입니다.</small>
+</aside>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script>
+{
+const $=i=>document.getElementById(i), canvas=$('c');
+const fail=m=>{$('fail').textContent=m;$('fail').hidden=false};
+const calm=matchMedia('(prefers-reduced-motion:reduce)').matches, phone=matchMedia('(pointer:coarse)').matches;
+
+// ── 설정 ──────────────────────────────────────────────
+const SIZE=12;                    // 눌리는 눈밭 한 변 (m)
+const N=phone?512:1024;           // 높이맵 해상도
+const CELL=SIZE/N;                // 한 칸 크기 (m)
+const PASSES=phone?4:8;           // 프레임당 계산 횟수 (짝수)
+const R=.42;                      // 공 반지름 (m)
+const LIMIT=SIZE/2-1;             // 공이 갈 수 있는 범위
+const kinds={powder:{sink:33,rim:7,rep:30},fresh:{sink:25,rim:12,rep:46},wet:{sink:17,rim:19,rep:68}};
+const P={sink:.25,rim:.12,rep:46,sun:17,view:0};
+
+// 눈밭의 원래 굴곡. 셰이더의 drift()와 반드시 같아야 합니다.
+const drift=(x,z)=>.10*Math.sin(x*.55+z*.21+.6)+.075*Math.sin(z*.72-x*.33+2.1)+.035*Math.sin(x*1.35+z*.9)+.02*Math.sin(z*1.9-x*1.1+1.3);
+
+const COMMON=`
+precision highp float; precision highp sampler2D;
+const float SIZE=${SIZE.toFixed(1)}, CELL=${CELL.toFixed(8)};
+float drift(vec2 p){return .10*sin(p.x*.55+p.y*.21+.6)+.075*sin(p.y*.72-p.x*.33+2.1)+.035*sin(p.x*1.35+p.y*.9)+.02*sin(p.y*1.9-p.x*1.1+1.3);}
+uint mixh(uint x){x^=x>>16;x*=0x21f0aaadu;x^=x>>15;x*=0x735a2d97u;x^=x>>15;return x;}
+vec3 hash(ivec2 p){uint h=mixh(uint(p.x)+mixh(uint(p.y)));uint i=mixh(h+1u),j=mixh(h+2u);return vec3(h>>8,i>>8,j>>8)/16777216.;}
+float noise(vec2 p){ivec2 i=ivec2(floor(p));vec2 f=fract(p);f=f*f*(3.-2.*f);
+  return mix(mix(hash(i).x,hash(i+ivec2(1,0)).x,f.x),mix(hash(i+ivec2(0,1)).x,hash(i+ivec2(1,1)).x,f.x),f.y);}
+// 둥근 눈덩이 모양: 칸마다 크기가 다른 반구
+float lumps(vec2 p){ivec2 i=ivec2(floor(p));float m=0.;for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){ivec2 c=i+ivec2(x,y);vec3 h=hash(c);
+  vec2 d=vec2(c)+.2+.6*h.xy-p;float r=.35+.45*h.z;m=max(m,sqrt(max(0.,r*r-dot(d,d))));}return m;}
+`;
+const SKY=`
+uniform vec3 sun; uniform float el;
+vec3 sunColor(){return mix(vec3(1.,.60,.34),vec3(1.,.95,.87),smoothstep(.08,.62,el))*mix(3.6,3.0,smoothstep(.1,.9,el));}
+vec3 skyLight(){return mix(vec3(.27,.44,.92),vec3(.42,.64,1.08),smoothstep(.08,.7,el));}
+vec3 air(vec3 d){float up=max(d.y,0.);float s=max(dot(d,sun),0.);
+  vec3 c=mix(mix(vec3(1.02,.74,.62),vec3(.78,.94,1.12),smoothstep(.1,.6,el)),mix(vec3(.20,.40,.92),vec3(.15,.42,1.0),smoothstep(.1,.6,el)),1.-exp(-up*10.));
+  return c+sunColor()*(.05*pow(s,3.)+.13*pow(s,18.)+.3*pow(s,180.));}
+vec3 film(vec3 c){c*=.63;c=(c*(2.51*c+.03))/(c*(2.43*c+.59)+.14);return pow(clamp(c,0.,1.),vec3(1./2.2));}
+`;
+
+let renderer;
+try{renderer=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'})}
+catch(e){fail(window.THREE?'이 브라우저에서 WebGL 2를 쓸 수 없어 눈밭을 그리지 못했습니다.':'Three.js를 불러오지 못했습니다. 연결을 확인하고 새로 고쳐 주세요.');throw e}
+renderer.autoClear=false;
+const ext=renderer.extensions, full=ext.has('EXT_color_buffer_float')&&ext.has('OES_texture_float_linear');
+const target=()=>{const t=new THREE.WebGLRenderTarget(N,N,{type:full?THREE.FloatType:THREE.HalfFloatType,format:THREE.RGBAFormat,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,depthBuffer:false});
+  renderer.setRenderTarget(t);renderer.setClearColor(0,0);renderer.clear();t.scissorTest=true;return t};
+// 눈 상태: r 높이 변화(m), g 다져진 정도, b 부서진 정도
+let A=target(),B=target(); const light=target();
+
+const quad=new THREE.Mesh(new THREE.PlaneGeometry(2,2)), flatScene=new THREE.Scene(), flatCam=new THREE.Camera(); quad.frustumCulled=false; flatScene.add(quad);
+const pass=(uniforms,body)=>new THREE.ShaderMaterial({glslVersion:THREE.GLSL3,uniforms,depthTest:false,depthWrite:false,vertexShader:'void main(){gl_Position=vec4(position.xy,0.,1.);}',
+  fragmentShader:COMMON+'out vec4 o;'+body});
+const world='vec2 p=(gl_FragCoord.xy*CELL)-SIZE*.5;ivec2 i=ivec2(gl_FragCoord.xy);';
+
+// ── 1. 누르기: 공 아래는 파고, 접촉 가장자리 바깥은 덩어리지게 솟습니다 ──
+const press=pass({t:{value:null},a:{value:new THREE.Vector3()},b:{value:new THREE.Vector3()},rim:{value:0},grow:{value:0}},`
+uniform sampler2D t;uniform vec3 a,b;uniform float rim,grow;const float R=${R};
+void main(){${world}vec4 s=texelFetch(t,i,0);
+ vec2 e=b.xz-a.xz;float k=clamp(dot(p-a.xz,e)/max(dot(e,e),1e-8),0.,1.);vec3 c=mix(a,b,k);
+ float r=distance(p,c.xz),g=drift(p),deep=clamp(g-(c.y-R),0.,R);
+ float ring=sqrt(max(0.,R*R-(R-deep)*(R-deep)));
+ float under=c.y-sqrt(max(R*R-r*r,0.))-g;
+ if(r<R&&under<s.r){s.r=under;s.g=1.;s.b=mix(s.b,.12,.5);}
+ else if(deep>.005){
+  float x=(r-ring)/(.09+rim*1.1),shape=smoothstep(-.1,.22,x)*(1.-smoothstep(.22,1.35,x));
+  float l=.62*lumps(p*8.5)+.45*lumps(p*19.+3.7);
+  float want=rim*min(deep/.22,1.5)*shape*(.35+1.5*l);
+  float add=max(0.,want-s.r)*smoothstep(-.05,0.,s.r)*grow;
+  s.r+=add;s.b=min(1.,s.b+add*26.);}
+ o=s;}`);
+
+// ── 2. 무너짐: 이웃보다 너무 가파르면 눈이 아래 칸으로 흘러갑니다 ──
+const slump=pass({t:{value:null},tilt:{value:1},fade:{value:0}},`
+uniform sampler2D t;uniform float tilt,fade;
+float hold(vec2 p,vec4 s){return tilt*(.62+.76*noise(p*11.))*(1.+.55*s.g);}
+void main(){${world}vec4 s=texelFetch(t,i,0);float T=hold(p,s),sum=0.,move=0.;
+ for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){if(x==0&&y==0)continue;ivec2 j=i+ivec2(x,y);
+  if(j.x<0||j.y<0||j.x>=${N}||j.y>=${N})continue;
+  vec4 n=texelFetch(t,j,0);float d=n.r-s.r;
+  float far=length(vec2(x,y))*CELL,lim=.5*(T+hold(p+vec2(x,y)*CELL,n))*far;
+  float f=sign(d)*max(0.,abs(d)-lim)*.10;sum+=f;move+=abs(f);}
+ s.r+=sum;s.b=min(1.,s.b+move*14.);s.g*=1.-min(.5,move*6.);
+ s*=1.-fade;o=s;}`);
+
+// ── 3. 빛: 칸마다 해 쪽으로 걸어가며 그림자와 눈 속 투과 거리를 잽니다 ──
+const lit=pass({t:{value:null},sun:{value:new THREE.Vector3()}},`
+uniform sampler2D t;uniform vec3 sun;
+float H(vec2 p){return drift(p)+texture(t,p/SIZE+.5).r;}
+void main(){${world}float h=H(p),shade=1.,thick=0.,last=0.;vec2 dir=normalize(sun.xz);float rise=sun.y/length(sun.xz);
+ for(int k=1;k<=40;k++){float s=.008+.0014*float(k*k);if(s*rise>.85)break;
+  float over=H(p+dir*s)-(h+.004+s*rise);float soft=.004+s*.035;
+  shade=min(shade,1.-smoothstep(-soft,soft,over));if(over>0.)thick+=s-last;last=s;}
+ float open=0.;for(int a=0;a<12;a++){float w=6.2832*(float(a)+.5)/12.;vec2 v=vec2(cos(w),sin(w));float m=0.;
+  m=max(m,(H(p+v*.045)-h)/.045);m=max(m,(H(p+v*.13)-h)/.13);m=max(m,(H(p+v*.34)-h)/.34);open+=1.-m/sqrt(1.+m*m);}
+ o=vec4(shade,exp(-thick*7.),open/12.,1.);}`);
+
+const run=(m,to,x0,y0,x1,y1)=>{x0=Math.max(0,x0);y0=Math.max(0,y0);x1=Math.min(N,x1);y1=Math.min(N,y1);if(x1<=x0||y1<=y0)return;
+  quad.material=m;to.scissor.set(x0,y0,x1-x0,y1-y0);renderer.setRenderTarget(to);renderer.render(flatScene,flatCam)};
+
+// ── 장면 ─────────────────────────────────────────────
+const scene=new THREE.Scene(), cam=new THREE.PerspectiveCamera(42,1,.05,200);
+const U={sun:{value:new THREE.Vector3()},el:{value:.3},snow:{value:A.texture},lit:{value:light.texture},ball:{value:new THREE.Vector3(0,.3,0)},view:{value:0}};
+
+{ // 가운데는 촘촘하고 멀수록 성긴 바닥
+  const n=phone?300:560,inner=.86,pos=new Float32Array((n+1)**2*3),idx=new Uint32Array(n*n*6);
+  const warp=u=>{const a=Math.abs(u),s=Math.sign(u);return a<inner?s*a/inner*6.1:s*(6.1+64*((a-inner)/(1-inner))**2.2)};
+  let k=0;for(let j=0;j<=n;j++)for(let i=0;i<=n;i++){pos[k++]=warp(i/n*2-1);pos[k++]=0;pos[k++]=warp(j/n*2-1)}
+  k=0;for(let j=0;j<n;j++)for(let i=0;i<n;i++){const a=j*(n+1)+i,b=a+n+1;idx.set([a,b,a+1,b,b+1,a+1],k);k+=6}
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(pos,3));g.setIndex(new THREE.BufferAttribute(idx,1));
+  const m=new THREE.ShaderMaterial({glslVersion:THREE.GLSL3,uniforms:U,vertexShader:COMMON+`
+uniform sampler2D snow;out vec3 w;
+void main(){w=position;vec2 q=abs(w.xz);w.y=drift(w.xz);if(max(q.x,q.y)<SIZE*.5)w.y+=textureLod(snow,w.xz/SIZE+.5,0.).r;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}`,
+  fragmentShader:COMMON+SKY+`
+uniform sampler2D snow,lit;uniform vec3 ball;uniform float view;in vec3 w;out vec4 o;const float R=${R};
+float line(vec2 p,float s,float px){vec2 q=p/s,f=fwidth(q);vec2 d=abs(fract(q-.5)-.5)/max(f,1e-5);return (1.-smoothstep(px-.5,px+.5,min(d.x,d.y)))*(1.-smoothstep(.25,.6,max(f.x,f.y)));}
+void main(){
+ vec2 p=w.xz,uv=p/SIZE+.5;float in1=step(max(abs(p.x),abs(p.y)),SIZE*.5-.03);
+ vec4 s=texture(snow,uv)*in1;vec3 L=mix(vec3(1.,0.,1.),texture(lit,uv).rgb,in1);
+ vec3 V=cameraPosition-w;float dist=length(V);V/=dist;
+ float e=.05;vec2 g=vec2(drift(p+vec2(e,0))-drift(p-vec2(e,0)),drift(p+vec2(0,e))-drift(p-vec2(0,e)))/(2.*e);
+ float c=CELL*1.1;vec2 q=c*vec2(1.)/SIZE;
+ g+=in1*vec2(texture(snow,uv+vec2(q.x,0)).r-texture(snow,uv-vec2(q.x,0)).r,texture(snow,uv+vec2(0,q.y)).r-texture(snow,uv-vec2(0,q.y)).r)/(2.*c);
+ vec3 smoothN=normalize(vec3(-g.x,1.,-g.y));
+ // 잔 알갱이: 부서진 곳일수록 거칠게
+ float near=1./(1.+dist*dist*.035),rough=(.05+.34*s.b)*near;
+ vec2 b=vec2(noise(p*95.)-noise(p*95.+vec2(.7,0)),noise(p*95.+7.)-noise(p*95.+vec2(7.,7.7)));
+ b+=.8*vec2(noise(p*230.)-.5,noise(p*230.+31.)-.5);
+ vec3 n=normalize(smoothN+vec3(b.x,0.,b.y)*rough*1.6);
+ // 공 그림자와 공 밑 어둠
+ vec3 to=ball-w;float along=dot(to,sun),off=length(to-sun*along);
+ float bs=along>0.?smoothstep(R*(.93-.05*along),R*(1.03+.07*along),off):1.;
+ float bd=length(to),occ=1.-.75*clamp(R*R/(bd*bd),0.,1.)*clamp(dot(smoothN,to/bd)*.6+.4,0.,1.);
+ float shade=L.x*bs,ndl=dot(n,sun);
+ vec3 sc=sunColor(),sk=skyLight();
+ float diff=max(0.,(ndl+.22)/1.22);
+ vec3 col=sc*diff*shade*vec3(.93,.95,.97);
+ col+=sc*vec3(.42,.62,.86)*(1.-L.x)*L.y*.34*bs;                       // 눈 속을 지나온 빛
+ col+=sk*(.35+.65*L.z)*(.72+.28*n.y)*occ*.86;                          // 하늘빛
+ col+=sc*vec3(.5,.62,.8)*(1.-L.z)*.10*occ;                             // 파인 곳 안에서 다시 튄 빛
+ // 반짝임
+ vec3 hv=normalize(sun+V);float sp=0.;for(int k=0;k<2;k++){float f=k==0?190.:80.;vec2 z=p*f;float aa=max(length(dFdx(z)),length(dFdy(z)));
+  ivec2 ci=ivec2(floor(z));vec3 h=hash(ci+k*977);vec2 d=fract(z)-.3-.4*h.xy;vec3 m=normalize(vec3(h.x-.5,.62,h.z-.5)+smoothN*.2);
+  sp+=step(.86,h.y)*pow(max(dot(m,hv),0.),260.)*smoothstep(.26,.05,length(d))*(1.-smoothstep(.5,1.3,aa));}
+ col+=sc*sp*7.*shade;
+ vec3 fog=air(normalize(vec3(-V.x,.015,-V.z)));col=mix(col,fog*.93,1.-exp(-pow(dist/40.,2.)));
+ col=film(col);
+ if(view>.5){float relief=.34+.5*max(0.,dot(smoothN,normalize(sun+vec3(0,.5,0))))*mix(.55,1.,shade)+.22*L.z;
+  vec3 base,ln;
+  if(view<1.5){base=vec3(.055,.10,.22)*relief*1.5;ln=vec3(.72,.86,1.)*relief*1.25;base=mix(base,ln,.85*line(p,.05,.55));base=mix(base,vec3(.98,.45,.16),.75*line(p,1.,.9)*in1);}
+  else{float d=s.r;vec3 lo=mix(vec3(.25,.54,.88),vec3(.03,.13,.52),smoothstep(-.10,-.32,d)),hi=mix(vec3(.96,.55,.24),vec3(.74,.14,.0),smoothstep(.07,.2,d));
+   base=mix(vec3(.93,.95,.97),d<0.?lo:hi,d<0.?smoothstep(-.004,-.09,d):smoothstep(.004,.07,d))*(.45+.62*relief);base=mix(base,base*.72,line(p,.25,.5));}
+  col=mix(base,view<1.5?vec3(.07,.11,.22):vec3(.86,.89,.94),smoothstep(9.,40.,dist));}
+ o=vec4(col,1.);}`});
+  const mesh=new THREE.Mesh(g,m);mesh.frustumCulled=false;scene.add(mesh);
+}
+{ // 하늘과 먼 능선
+  const m=new THREE.ShaderMaterial({glslVersion:THREE.GLSL3,uniforms:U,side:THREE.BackSide,depthWrite:false,vertexShader:'out vec3 d;void main(){d=position;vec4 q=projectionMatrix*mat4(mat3(viewMatrix))*vec4(position,1.);gl_Position=q.xyww;}',
+  fragmentShader:COMMON+SKY+`uniform float view;in vec3 d;out vec4 o;
+float ridge(float a,float f,float s){float v=0.,k=.5;for(int i=0;i<5;i++){v+=k*(1.-abs(2.*noise(vec2(a*f,s))-1.));f*=2.07;k*=.5;}return v;}
+void main(){vec3 v=normalize(d);float az=atan(v.x,-v.z)+4.,y=v.y/length(v.xz);vec3 c=air(v);
+ float ang=acos(clamp(dot(v,sun),-1.,1.));c+=sunColor()*3.*(1.-smoothstep(.016,.022,ang));
+ vec3 hz=air(normalize(vec3(v.x,.015,v.z)))*.93;float px=fwidth(y);
+ float r1=.055+.12*ridge(az,2.2,3.);float g1=noise(vec2(az*46.,y*90.));
+ c=mix(c,mix(hz,skyLight()*(.92+.16*g1),.42),smoothstep(px,-px,y-r1));
+ float r2=.012+.05*ridge(az,1.5,9.);c=mix(c,mix(hz,skyLight()*.95,.5),smoothstep(px,-px,y-r2));
+ float tr=0.;for(int k=0;k<2;k++){float f=k==0?58.:34.,q=az*f;ivec2 id=ivec2(int(floor(q)),k*31);vec3 h=hash(id);float x=fract(q)-.5-.3*(h.x-.5),top=(k==0?.028:.05)*(.45+.75*h.y);
+  float t=clamp((y+.004)/top,0.,1.),wide=(1.-t)*(.24+.14*h.z)*(.72+.28*(1.-fract(t*7.)));float e=fwidth(q);
+  if(h.z>.22&&y<top)tr=max(tr,smoothstep(e,-e,abs(x)-wide));}
+ c=mix(c,mix(hz,skyLight()*vec3(.33,.42,.5),.72),tr*step(abs(fwidth(az)),.1));
+ c=film(c);if(view>.5)c=view<1.5?mix(vec3(.07,.11,.22),vec3(.03,.05,.12),smoothstep(0.,.4,y)):vec3(.86,.89,.94);o=vec4(c,1.);}`});
+  const mesh=new THREE.Mesh(new THREE.BoxGeometry(2,2,2),m);mesh.frustumCulled=false;mesh.renderOrder=1;scene.add(mesh);
+}
+const ballMesh=new THREE.Mesh(new THREE.SphereGeometry(R,64,48),new THREE.ShaderMaterial({glslVersion:THREE.GLSL3,uniforms:U,
+ vertexShader:'out vec3 n,q,w;void main(){q=position;n=mat3(modelMatrix)*normal;vec4 p=modelMatrix*vec4(position,1.);w=p.xyz;gl_Position=projectionMatrix*viewMatrix*p;}',
+ fragmentShader:COMMON+SKY+`uniform float view;uniform sampler2D snow;in vec3 n,q,w;out vec4 o;
+void main(){vec3 N=normalize(n),V=normalize(cameraPosition-w),u=q/${R};float f=fwidth(u.y);
+ float band=smoothstep(.15+f,.15-f,abs(u.y))-smoothstep(.055+f,.055-f,abs(u.y))*.0;float caps=smoothstep(.955-f,.955+f,abs(u.y));
+ vec3 al=mix(vec3(.78,.17,.03),vec3(.05,.06,.10),band);al=mix(al,vec3(.93,.80,.58),caps);
+ float dust=smoothstep(.56,.68,noise(u.xy*3.1+u.z*2.3+20.)*.6+noise(u.yz*11.+u.x*7.+40.)*.25+noise(u.zx*29.+u.y*17.+60.)*.15);al=mix(al,vec3(.9),dust*.75);
+ float g=drift(w.xz)+texture(snow,w.xz/SIZE+.5).r,down=smoothstep(.45,-.02,w.y-g);
+ vec3 sc=sunColor(),sk=skyLight(),r=reflect(-V,N);float fr=.04+.96*pow(1.-max(dot(N,V),0.),5.);
+ vec3 c=al*(sc*max(dot(N,sun),0.)*1.05+sk*(.5+.5*N.y)*.9+(sk*.55+sc*.13)*(.5-.5*N.y))*(1.-.45*down);
+ c+=fr*(1.-dust)*mix(sk*.9,air(vec3(r.x,abs(r.y),r.z)),step(0.,r.y))*.75;c+=sc*pow(max(dot(r,sun),0.),70.)*.7*(1.-dust);
+ c=film(c);if(view>.5)c=mix(c,vec3(.95,.38,.1)*(.4+.6*max(0.,dot(N,normalize(sun+vec3(0,1,0))))),.8);o=vec4(c,1.);}`}));
+scene.add(ballMesh);
+
+// ── 움직임 ───────────────────────────────────────────
+const pos=new THREE.Vector3(-2,drift(-2,0)+R-P.sink,0),vel=new THREE.Vector3(),old=pos.clone();
+const orbit={yaw:.18,pitch:.25,dist:5.4,at:new THREE.Vector3(0,.1,0)};
+let auto=!calm,clock=0,goal=null,fading=0,redraw=2,litAll=true,wake=[],wakeAll=0;const keys=new Set();
+const path=t=>[2.5*Math.sin(t*.62-1.1),1.75*Math.sin(t*1.24-2.2)+.1];
+
+const step=dt=>{
+  clock+=dt;let ax=0,az=0;
+  if(auto){const[x,z]=path(clock);goal={x,z}}
+  if(goal){ax=(goal.x-pos.x)*26-vel.x*8.5;az=(goal.z-pos.z)*26-vel.z*8.5}
+  else{const s=Math.sin(orbit.yaw),c=Math.cos(orbit.yaw),k=(a,b)=>(keys.has(a)?1:0)-(keys.has(b)?1:0),f=k('ArrowUp','ArrowDown'),r=k('ArrowRight','ArrowLeft');
+    ax=(-s*f+c*r)*11-vel.x*3.6;az=(-c*f-s*r)*11-vel.z*3.6}
+  const m=Math.hypot(ax,az);if(m>26){ax*=26/m;az*=26/m}
+  vel.x+=ax*dt;vel.z+=az*dt;const sp=Math.hypot(vel.x,vel.z);if(sp>3.4){vel.x*=3.4/sp;vel.z*=3.4/sp}
+  old.copy(pos);pos.x+=vel.x*dt;pos.z+=vel.z*dt;
+  for(const k of['x','z'])if(Math.abs(pos[k])>LIMIT){pos[k]=Math.sign(pos[k])*LIMIT;vel[k]=0}
+  // 깊이 잠길수록 눈이 세게 받칩니다
+  for(let i=0;i<4;i++){const h=dt/4,deep=drift(pos.x,pos.z)+R-pos.y;let f=-9.8;if(deep>0)f+=9.8*(deep/P.sink)**1.6-vel.y*13;vel.y+=f*h;pos.y+=vel.y*h}
+  const dx=pos.x-old.x,dz=pos.z-old.z,go=Math.hypot(dx,dz),fall=Math.abs(pos.y-old.y);
+  if(go>1e-6)ballMesh.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(dz/go,0,-dx/go),go/R));
+  const touching=pos.y-R<drift(pos.x,pos.z)+.02,moved=go+fall;
+  if(moved>2e-5){redraw=2;if(touching)wake.push([pos.x,pos.z,clock],[old.x,old.z,clock])}
+  wake=wake.filter(w=>clock-w[2]<1.3);wakeAll=Math.max(0,wakeAll-dt);fading=Math.max(0,fading-dt);
+  if(!wake.length&&!wakeAll&&!fading)return;
+  let x0=0,y0=0,x1=N,y1=N;const px=v=>(v/SIZE+.5)*N;
+  if(!wakeAll&&!fading){const pad=1.05,X=wake.map(w=>w[0]),Z=wake.map(w=>w[1]);x0=Math.floor(px(Math.min(...X)-pad));x1=Math.ceil(px(Math.max(...X)+pad));y0=Math.floor(px(Math.min(...Z)-pad));y1=Math.ceil(px(Math.max(...Z)+pad))}
+  // 한 번 돌 때마다 범위를 한 칸씩 줄여, 두 버퍼가 어긋난 칸을 읽지 않게 합니다
+  press.uniforms.a.value.copy(old);press.uniforms.b.value.copy(pos);press.uniforms.rim.value=P.rim;press.uniforms.grow.value=touching?Math.min(1,moved*9):0;
+  slump.uniforms.tilt.value=Math.tan(P.rep*Math.PI/180);
+  for(let i=0;i<PASSES;i++){const mat=i?slump:press,g=PASSES-i;if(i)slump.uniforms.fade.value=fading?dt*4/(PASSES-1):0;
+    mat.uniforms.t.value=A.texture;run(mat,B,x0-g,y0-g,x1+g,y1+g);[A,B]=[B,A]}
+  const q=Math.ceil(1.4/CELL);lit.uniforms.t.value=A.texture;run(lit,light,x0-q,y0-q,x1+q,y1+q);redraw=2;
+};
+const setSun=()=>{const e=P.sun*Math.PI/180,a=-.42;U.sun.value.set(Math.sin(a)*Math.cos(e),Math.sin(e),-Math.cos(a)*Math.cos(e));U.el.value=e;lit.uniforms.sun.value.copy(U.sun.value);litAll=true;redraw=2};
+let W=0,H=0,quality=1;
+const fit=()=>{W=canvas.clientWidth;H=canvas.clientHeight;if(!W||!H)return;const d=Math.min(devicePixelRatio||1,2,Math.sqrt((phone?9e5:2.4e6)/(W*H)))*quality;renderer.setPixelRatio(d);renderer.setSize(W,H,false);cam.aspect=W/H;cam.fov=W<H?52:42;cam.updateProjectionMatrix();redraw=2};
+const look=()=>{const c=Math.cos(orbit.pitch),t=orbit.at;cam.position.set(t.x+Math.sin(orbit.yaw)*c*orbit.dist,t.y+Math.sin(orbit.pitch)*orbit.dist,t.z+Math.cos(orbit.yaw)*c*orbit.dist);
+  cam.position.y=Math.max(cam.position.y,drift(cam.position.x,cam.position.z)+.35);cam.lookAt(t.x,t.y+.25,t.z);cam.updateMatrixWorld()};
+const draw=()=>{
+  if(litAll){lit.uniforms.t.value=A.texture;run(lit,light,0,0,N,N);litAll=false}
+  ballMesh.position.copy(pos);U.ball.value.copy(pos);U.snow.value=A.texture;U.view.value=P.view;look();
+  renderer.setRenderTarget(null);renderer.clear();renderer.render(scene,cam)};
+let last=0,slow=0,live=true;
+const frame=now=>{if(!live)return;requestAnimationFrame(frame);const real=(now-last)/1000;last=now;const dt=Math.min(real,1/30);if(!W||document.hidden)return;
+  if(dt>0){const n=dt>.012?2:1;for(let i=0;i<n;i++)step(dt/n)}
+  const tx=pos.x*.45,tz=pos.z*.45,k=1-Math.exp(-dt*2);if(Math.hypot(tx-orbit.at.x,tz-orbit.at.z)>.002){orbit.at.x+=(tx-orbit.at.x)*k;orbit.at.z+=(tz-orbit.at.z)*k;redraw=2}
+  if(redraw>0){redraw--;draw();slow=real>.03&&real<.5?slow+1:Math.max(0,slow-1);if(slow>40&&quality>.5){quality*=.82;slow=0;fit()}}};
+
+// ── 조작 ─────────────────────────────────────────────
+const ray=new THREE.Raycaster(),ptr=new Map();let pinch=0;
+const aim=e=>{const b=canvas.getBoundingClientRect();ray.setFromCamera(new THREE.Vector2((e.clientX-b.left)/b.width*2-1,1-(e.clientY-b.top)/b.height*2),cam);
+  const o=ray.ray.origin,d=ray.ray.direction;if(d.y>-.02)return;let h=0,x=0,z=0;for(let i=0;i<3;i++){const t=(h-o.y)/d.y;x=o.x+d.x*t;z=o.z+d.z*t;h=drift(x,z)}
+  const c=v=>Math.max(-LIMIT,Math.min(LIMIT,v));goal={x:c(x),z:c(z)}};
+const mine=()=>{if(auto){auto=false;goal=null}$('hint').hidden=true};
+canvas.addEventListener('pointerdown',e=>{mine();canvas.setPointerCapture(e.pointerId);ptr.set(e.pointerId,{x:e.clientX,y:e.clientY,turn:e.button===2||e.shiftKey});pinch=0;if(ptr.size>1||e.button===2||e.shiftKey)goal=null;else aim(e)});
+canvas.addEventListener('pointermove',e=>{const p=ptr.get(e.pointerId);if(!p)return;const dx=e.clientX-p.x,dy=e.clientY-p.y;p.x=e.clientX;p.y=e.clientY;
+  if(p.turn||ptr.size>1){const s=ptr.size>1?.5:1;orbit.yaw-=dx*.006*s;orbit.pitch=Math.max(.06,Math.min(1.5,orbit.pitch+dy*.005*s));
+    if(ptr.size>1){const[a,b]=[...ptr.values()],d=Math.hypot(a.x-b.x,a.y-b.y);if(pinch)zoom(pinch/d);pinch=d}redraw=2}
+  else aim(e)});
+const up=e=>{ptr.delete(e.pointerId);pinch=0;goal=null};canvas.addEventListener('pointerup',up);canvas.addEventListener('pointercancel',up);
+canvas.addEventListener('contextmenu',e=>e.preventDefault());
+const zoom=f=>{orbit.dist=Math.max(1.5,Math.min(11,orbit.dist*f));redraw=2};
+canvas.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.exp(e.deltaY*.001))},{passive:false});
+canvas.addEventListener('keydown',e=>{if(e.key.startsWith('Arrow')){e.preventDefault();mine();keys.add(e.key)}if(e.key===' '){e.preventDefault();drop()}});
+canvas.addEventListener('keyup',e=>keys.delete(e.key));canvas.addEventListener('blur',()=>keys.clear());
+const drop=()=>{mine();pos.y=drift(pos.x,pos.z)+R+1.7;vel.set(0,0,0);redraw=2};
+$('drop').onclick=drop;$('clear').onclick=()=>{fading=1.5;redraw=2};
+const press2=(box,test)=>box.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',test(b)));
+const read=()=>{P.sink=+$('sink').value/100;P.rim=+$('rim').value/100;P.rep=+$('rep').value;
+  $('sink-o').textContent=$('sink').value+'cm';$('rim-o').textContent=$('rim').value+'cm';$('rep-o').textContent=P.rep+'°';$('sun-o').textContent=$('sun').value+'°';
+  press2($('kinds'),b=>Object.entries(kinds[b.dataset.k]).every(([k,v])=>+$(k).value===v))};
+for(const k of['sink','rim','rep'])$(k).addEventListener('input',()=>{read();if(k==='rep')wakeAll=1.2});
+$('sun').addEventListener('input',()=>{P.sun=+$('sun').value;read();setSun()});
+$('kinds').onclick=e=>{const k=kinds[e.target.dataset.k];if(!k)return;for(const i in k)$(i).value=k[i];read();wakeAll=1.2};
+$('views').onclick=e=>{const v=e.target.dataset.v;if(v===undefined)return;P.view=+v;$('scale').hidden=v!=='2';press2($('views'),b=>b.dataset.v===v);redraw=2};
+
+read();setSun();P.sun=+$('sun').value;
+const seen=new ResizeObserver(()=>{fit();if(!live)draw()});seen.observe(canvas);fit();
+// 열자마자 자국이 보이도록 미리 조금 굴려 둡니다
+{const[x,z]=path(0),was=auto;pos.set(x,drift(x,z)+R-P.sink,z);auto=true;for(let i=0;i<(phone?110:200);i++)step(1/50);auto=was;if(!was){goal=null;vel.set(0,0,0)}orbit.at.set(pos.x*.45,.1,pos.z*.45)}
+self.snowLab={step,draw,P,orbit,pos,stop(){live=false},gl:renderer.getContext()};
+canvas.addEventListener('webglcontextlost',()=>fail('그래픽 장치 연결이 끊겼습니다. 페이지를 새로 고쳐 주세요.'));
+requestAnimationFrame(t=>{last=t;frame(t)});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
