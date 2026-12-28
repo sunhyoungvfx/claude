@@ -30,8 +30,8 @@ canvas:active{cursor:grabbing}
 [hidden]{display:none!important}
 </style>
 <main>
-  <canvas id="c" tabindex="0" aria-label="눈밭. 끌면 공이 따라오고, 방향키로도 굴릴 수 있습니다"></canvas>
-  <p id="hint">눈밭을 끌면 공이 따라옵니다</p>
+  <canvas id="c" tabindex="0" aria-label="눈밭. 끌면 공이 따라오고, WASD나 방향키로도 굴릴 수 있습니다"></canvas>
+  <p id="hint">눈밭을 끌거나 WASD로 공을 굴려 보세요</p>
   <div id="scale" hidden><i></i><span><b>파임</b><b>그대로</b><b>솟음</b></span></div>
   <p id="fail" hidden></p>
 </main>
@@ -68,7 +68,7 @@ small{font-size:14px;color:var(--soft);line-height:1.55}
   <div class="sl"><label for="rim">가장자리 높이 <output id="rim-o"></output></label><input type="range" id="rim" min="0" max="24" step="1" value="12"></div>
   <div class="sl"><label for="rep">무너지는 각도 <output id="rep-o"></output></label><input type="range" id="rep" min="12" max="75" step="1" value="46"></div>
   <div class="sl"><label for="sun">해 높이 <output id="sun-o"></output></label><input type="range" id="sun" min="7" max="60" step="1" value="17"></div>
-  <small>오른쪽 버튼이나 Shift를 누르고 끌면 시점이 돌아갑니다. 휠로 확대하고, 터치에서는 두 손가락을 씁니다. 방향키는 공 굴리기, Space는 떨어뜨리기입니다.</small>
+  <small>오른쪽 버튼이나 Shift를 누르고 끌면 시점이 돌아갑니다. 휠로 확대하고, 터치에서는 두 손가락을 씁니다. WASD나 방향키는 공 굴리기, Space는 떨어뜨리기입니다.</small>
 </aside>
 
 <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
@@ -270,7 +270,7 @@ const step=dt=>{
   clock+=dt;let ax=0,az=0;
   if(auto){const[x,z]=path(clock);goal={x,z}}
   if(goal){ax=(goal.x-pos.x)*26-vel.x*8.5;az=(goal.z-pos.z)*26-vel.z*8.5}
-  else{const s=Math.sin(orbit.yaw),c=Math.cos(orbit.yaw),k=(a,b)=>(keys.has(a)?1:0)-(keys.has(b)?1:0),f=k('ArrowUp','ArrowDown'),r=k('ArrowRight','ArrowLeft');
+  else{const s=Math.sin(orbit.yaw),c=Math.cos(orbit.yaw),k=(...c)=>c.some(i=>keys.has(i))?1:0,f=k('ArrowUp','KeyW')-k('ArrowDown','KeyS'),r=k('ArrowRight','KeyD')-k('ArrowLeft','KeyA');
     ax=(-s*f+c*r)*11-vel.x*3.6;az=(-c*f-s*r)*11-vel.z*3.6}
   const m=Math.hypot(ax,az);if(m>26){ax*=26/m;az*=26/m}
   vel.x+=ax*dt;vel.z+=az*dt;const sp=Math.hypot(vel.x,vel.z);if(sp>3.4){vel.x*=3.4/sp;vel.z*=3.4/sp}
@@ -323,8 +323,11 @@ const up=e=>{ptr.delete(e.pointerId);pinch=0;goal=null};canvas.addEventListener(
 canvas.addEventListener('contextmenu',e=>e.preventDefault());
 const zoom=f=>{orbit.dist=Math.max(1.5,Math.min(11,orbit.dist*f));redraw=2};
 canvas.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.exp(e.deltaY*.001))},{passive:false});
-canvas.addEventListener('keydown',e=>{if(e.key.startsWith('Arrow')){e.preventDefault();mine();keys.add(e.key)}if(e.key===' '){e.preventDefault();drop()}});
-canvas.addEventListener('keyup',e=>keys.delete(e.key));canvas.addEventListener('blur',()=>keys.clear());
+// 글자가 아닌 키 위치(code)로 읽어 한글 입력 상태에서도 WASD가 됩니다
+const wasd={KeyW:'ArrowUp',KeyA:'ArrowLeft',KeyS:'ArrowDown',KeyD:'ArrowRight'};
+addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;const on=e.target.tagName,k=wasd[e.code]||(e.code.startsWith('Arrow')&&on!=='INPUT'?e.code:'');
+  if(k){e.preventDefault();mine();keys.add(e.code)}else if(e.code==='Space'&&on!=='BUTTON'&&on!=='INPUT'){e.preventDefault();if(!e.repeat)drop()}});
+addEventListener('keyup',e=>keys.delete(e.code));addEventListener('blur',()=>keys.clear());
 const drop=()=>{mine();pos.y=drift(pos.x,pos.z)+R+1.7;vel.set(0,0,0);redraw=2};
 $('drop').onclick=drop;$('clear').onclick=()=>{fading=1.5;redraw=2};
 const press2=(box,test)=>box.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',test(b)));
