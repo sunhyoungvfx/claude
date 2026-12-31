@@ -6,6 +6,7 @@ Claude로 만들어 본 작업물을 모아 두는 저장소입니다. 작품마
 
 | 작품 | 바로 열기 | 설명 | 기술 |
 |---|---|---|---|
+| [낙화 한 줄](nakhwa/) | [열기](https://sunhyoungvfx.github.io/claude/nakhwa/) | 낙화봉에 불을 붙이면 물 위로 흩날리는 전통 불꽃 | Three.js, GLSL |
 | [눈 눌림 실험실](snow/) | [열기](https://sunhyoungvfx.github.io/claude/snow/) | 공을 굴리면 파이고 솟고 무너지는 실시간 눈 | Three.js, GLSL |
 | [전구와 나방 300마리](moths/) | [열기](https://sunhyoungvfx.github.io/claude/moths/) | 흔들리는 전구 주위를 나는 나방 떼, 네 가지 빛 | WebGPU, WGSL |
 | [1제곱미터의 초원](meadow/) | [열기](https://sunhyoungvfx.github.io/claude/meadow/) | 바람, 서리, 씨앗을 손으로 다루는 잔디 디오라마 | Three.js, GLSL |
