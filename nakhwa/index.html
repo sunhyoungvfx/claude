@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>낙화 한 줄</title>
+<meta name="claude:search" content="Interactive WebGL night scene in Korean about nakhwa-nori, the traditional falling-fire play. Five charcoal sticks hang from one rope over dark water; tap one to light it, and orange embers rain down, reflect in the water and slowly spread along the rope to the next stick. When all have burnt out you can hang new ones. Also: Three.js GPU particle sparks, falling ember fireworks demo.">
+<meta name="description" content="줄에 매달린 낙화봉에 불을 붙이면, 불씨가 꽃잎처럼 물 위로 흩날립니다. 한국의 전통 불놀이 낙화놀이를 담은 인터랙티브 웹 작품.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#030407">
+<meta property="og:title" content="낙화 한 줄">
+<meta property="og:description" content="낙화봉에 불을 붙이면 불씨가 꽃잎처럼 물 위로 흩날립니다.">
+<meta property="og:image" content="https://sunhyoungvfx.github.io/claude/nakhwa/poster.jpg">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Batang&display=swap">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:#030407;overflow:hidden;overscroll-behavior:none}
+body{font:17px/1.6 "Gowun Batang","AppleMyungjo","Batang",serif;color:#e9d9c6;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:manipulation}
+#sticks button{position:fixed;padding:0;border:0;background:none;cursor:pointer;touch-action:manipulation;border-radius:12px;outline:0}
+#sticks button:focus-visible{box-shadow:0 0 0 1.5px #e9a86c}
+#sticks button:disabled{pointer-events:none}
+#hint,#again,#fail{position:fixed;left:50%;transform:translateX(-50%);margin:0;white-space:nowrap}
+#hint{bottom:calc(9vh + env(safe-area-inset-bottom));pointer-events:none;opacity:0;transition:opacity 1.6s}
+#hint.on{opacity:.72}
+#again{bottom:calc(7vh + env(safe-area-inset-bottom));min-height:48px;padding:0 26px;font:inherit;color:inherit;background:none;border:0;border-bottom:1px solid #e9d9c655;cursor:pointer;opacity:0;visibility:hidden;transition:opacity 1.8s,visibility 0s 1.8s}
+#again.on{opacity:.85;visibility:visible;transition:opacity 1.8s}
+#again:hover{opacity:1}
+#again:focus-visible{outline:1.5px solid #e9a86c;outline-offset:4px}
+#fail{bottom:45%;white-space:normal;width:min(26em,86vw);text-align:center}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<canvas id="c" aria-hidden="true"></canvas>
+<div id="sticks" role="group" aria-label="줄에 매달린 낙화봉"></div>
+<p id="hint">낙화봉을 눌러 불을 붙여 보세요</p>
+<button id="again">다시 매달기</button>
+<p id="fail" role="alert" hidden></p>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script>
+{
+const $=i=>document.getElementById(i), canvas=$('c');
+const fail=m=>{$('fail').textContent=m;$('fail').hidden=false};
+const calm=matchMedia('(prefers-reduced-motion:reduce)').matches, phone=matchMedia('(pointer:coarse)').matches;
+
+// ── 설정 (길이 m, 시간 초) ─────────────────────────────
+const COUNT=5;                    // 낙화봉 개수
+const LEN=.66;                    // 낙화봉 길이
+const BURN=42;                    // 하나가 타는 시간
+const WAIT=2.4;                   // 불붙은 뒤 옆으로 번지기 시작할 때까지
+const CREEP=7.5;                  // 불이 줄을 타고 옆으로 가는 시간
+const CYCLE=6;                    // 불씨 하나가 다시 태어나는 주기
+const PER=calm?800:phone?1900:3400; // 낙화봉마다 불씨 수
+const NEAR=calm?50:phone?90:150;    // 처음부터 공간을 떠다니는 불티 수
+const DRIFT=.16;                  // 불티가 낙화와 같은 바람을 타는 정도 (0이면 바람 없이 유영)
+const FUSE=70;                    // 줄을 타는 불에서 떨어지는 불씨 수 (칸마다)
+const SEG=6;                      // 불씨 궤적 마디 수
+const CAM={y:.80,z:11};           // 카메라 높이와 거리
+const SLANT=-.16;                 // 줄이 안쪽으로 비스듬한 정도
+// 바람: 평균 + 느린 파동 몇 개. [세기, 빠르기, 위상]
+const calmK=calm?.4:1, MEAN=.16*calmK, GUST=[[.30,.31,.4],[.19,.83,1.9],[.09,1.97,.7]].map(g=>[g[0]*calmK,g[1],g[2]]);
+
+const f=n=>Number(n).toFixed(5);
+const COMMON=`
+precision highp float; precision highp int; precision highp sampler2D;
+#define COUNT ${COUNT}
+#define GAPS ${COUNT-1}
+const float LEN=${f(LEN)},BURN=${f(BURN)},CREEP=${f(CREEP)},SLANT=${f(SLANT)},CAMY=${f(CAM.y)},CAMZ=${f(CAM.z)};
+uniform float T,ropeY,space,th,asp,shift;uniform vec2 res;
+uniform float lit[COUNT];          // 낙화봉마다 불붙은 시각
+uniform vec2 fuse[GAPS];           // 칸마다 번지기 시작한 시각, 방향
+uint mixh(uint x){x^=x>>16;x*=0x21f0aaadu;x^=x>>15;x*=0x735a2d97u;x^=x>>15;return x;}
+vec4 rnd(uint s){uint a=mixh(s),b=mixh(a+1u),c=mixh(a+2u),d=mixh(a+3u);return vec4(a>>8,b>>8,c>>8,d>>8)/16777216.;}
+// 바람의 속도와, 그 속도를 시간으로 적분한 값
+float wind(float t){return ${f(MEAN)}+${GUST.map(g=>`${f(g[0])}*sin(${f(g[1])}*t+${f(g[2])})`).join('+')};}
+float blown(float t){return ${f(MEAN)}*t-(${GUST.map(g=>`${f(g[0]/g[1])}*cos(${f(g[1])}*t+${f(g[2])})`).join('+')});}
+vec3 rope(float x,float t){return vec3(x,ropeY+.013*x*x-.010*x+.010*sin(t*.9+x*1.3)*wind(t)*2.,SLANT*x+.03*wind(t-.3));}
+float hang(int e){return (float(e)-${f((COUNT-1)/2)})*space;}
+float burnt(float a){return clamp((a-1.)/BURN,0.,1.);}
+// 낙화봉 e에서 매듭부터 s만큼 내려온 점
+vec3 rod(int e,float s,float t){float k=float(e),a=.13*wind(t-.25)+.012*sin(t*1.7+k*2.1)+.035*sin(k*2.7+.6);
+  float bend=.016*sin(s*5.5+k*1.9)-.016*sin(k*1.9);return rope(hang(e),t)+vec3(sin(a)*s+bend,-cos(a)*s,0.);}
+float left(int e,float t){return LEN*(1.-.80*burnt(t-lit[e]));}
+vec3 tip(int e,float t){return rod(e,left(e,t),t);}
+// 불의 세기: 천천히 살아나고, 숨 쉬듯 일렁이고, 천천히 사그라짐
+float heat(int e,float t){float a=t-lit[e];if(a<0.)return 0.;float k=float(e)*1.7;
+  return smoothstep(0.,4.5,a)*(1.-smoothstep(BURN-7.,BURN+1.,a))*(.78+.15*sin(t*1.1+k)+.10*sin(t*2.7+k*2.3));}
+// 줄을 타고 옆으로 옮겨가는 불의 위치 (심지를 올라, 줄을 지나, 옆 심지로)
+vec3 creep(int g,float t){float u=clamp((t-fuse[g].x)/CREEP,0.,1.);bool r=fuse[g].y>0.;int a=r?g:g+1,b=r?g+1:g;
+  if(u<.22)return rod(a,left(a,t)*(1.-u/.22),t);if(u<.78)return rope(mix(hang(a),hang(b),(u-.22)/.56),t);return rod(b,LEN*(u-.78)/.22,t);}
+float creeping(int g,float t){float a=t-fuse[g].x;return smoothstep(0.,.5,a)*(1.-smoothstep(CREEP-.1,CREEP+.5,a));}
+vec4 see(vec3 p){float w=CAMZ-p.z;return vec4(p.x/(th*asp),(p.y-CAMY)/th+shift*w,0.,w);}
+vec2 toUV(vec3 p){vec4 q=see(p);return q.xy/q.w*.5+.5;}
+float unit(){return res.y/(2.*th*CAMZ);} // 1m가 몇 픽셀인지
+`;
+const LIGHT=`
+uniform vec4 lamp[COUNT+GAPS];     // 불빛 위치와 세기
+const vec3 FLAME=vec3(1.,.31,.062);
+`;
+
+let renderer;
+try{renderer=new THREE.WebGLRenderer({canvas,antialias:false,alpha:false,depth:false,stencil:false,powerPreference:'high-performance'})}
+catch(e){fail(window.THREE?'이 브라우저에서 WebGL 2를 쓸 수 없어 작품을 그리지 못했습니다.':'Three.js를 불러오지 못했습니다. 인터넷 연결을 확인하고 새로 고쳐 주세요.');throw e}
+renderer.autoClear=false;renderer.setClearColor(0,0);
+
+const U={T:{value:0},ropeY:{value:3},space:{value:1.3},th:{value:.2},asp:{value:1},shift:{value:0},res:{value:new THREE.Vector2(1,1)},
+  lit:{value:Array(COUNT).fill(1e6)},fuse:{value:Array.from({length:COUNT-1},()=>new THREE.Vector2(1e6,1))},
+  lamp:{value:Array.from({length:COUNT*2-1},()=>new THREE.Vector4())},fresh:{value:1},glint:{value:0}};
+const mat=(vertexShader,fragmentShader,uniforms=U)=>new THREE.ShaderMaterial({glslVersion:THREE.GLSL3,uniforms,depthTest:false,depthWrite:false,side:THREE.DoubleSide,transparent:true,
+  blending:THREE.CustomBlending,blendSrc:THREE.OneFactor,blendDst:THREE.OneMinusSrcAlphaFactor, // 알파 0이면 빛을 더하고, 1이면 가림
+  vertexShader:COMMON+vertexShader,fragmentShader:COMMON+LIGHT+'out vec4 o;'+fragmentShader});
+const scene=new THREE.Scene(), eye=new THREE.Camera();
+// 띠 모양 도형: x는 -1~1 폭, y는 0~1 길이
+const strip=(seg,copies)=>{const p=[],ix=[];for(let i=0;i<=seg;i++){p.push(-1,i/seg,0,1,i/seg,0);if(i<seg){const a=i*2;ix.push(a,a+1,a+2,a+1,a+3,a+2)}}
+  const g=new THREE.InstancedBufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(p,3));g.setIndex(ix);g.instanceCount=copies;return g};
+const put=(g,m,n)=>{const o=new THREE.Mesh(g,m);o.frustumCulled=false;o.renderOrder=n;scene.add(o);return o};
+
+// ── 줄 ───────────────────────────────────────────────
+put(strip(90,1),mat(`
+out vec3 w;out float u;
+void main(){float x=mix(-1.,1.,position.y)*(th*asp*(CAMZ+2.)+.3);w=rope(x,T);float px=max(.0042*unit(),.62);u=position.x*(px+1.);
+ vec4 q=see(w);q.y+=u*2./res.y*q.w;gl_Position=q;}`,`
+in vec3 w;in float u;
+void main(){float half_=max(.0042*unit(),.62);float a=clamp(half_+.5-abs(u),0.,1.);
+ vec3 c=vec3(.020,.027,.040);for(int i=0;i<COUNT+GAPS;i++){vec3 d=lamp[i].xyz-w;c+=FLAME*lamp[i].w*.045/(.05+dot(d,d));}
+ o=vec4(c*a,a);}`),0);
+
+// ── 낙화봉: 한지를 꼬아 만든 막대. 끝이 타며 짧아집니다 ──
+put(strip(26,COUNT),mat(`
+flat out int e;out float s,u,wide;out vec3 w;
+void main(){e=gl_InstanceID;float L=left(e,T);s=mix(-.012,L,position.y);w=rod(e,s,T);
+ float body=.0185*(.42+.58*smoothstep(.015,.10,s))*(1.+.07*sin(s*31.+float(e)*4.))*(1.-.35*smoothstep(.035,0.,L-s)*step(.001,burnt(T-lit[e])));
+ wide=body*unit();u=position.x*(wide+1.);vec4 q=see(w);q.x+=u*2./res.x*q.w;gl_Position=q;}`,`
+flat in int e;in float s,u,wide;in vec3 w;uniform float fresh,glint;
+void main(){float a=clamp(wide+.5-abs(u),0.,1.),v=clamp(u/wide,-1.,1.);vec3 n=vec3(v,0.,sqrt(1.-v*v));
+ float k=float(e),twist=sin((s*62.+asin(v)*1.15+k)*1.)*.5+.5;n=normalize(n+vec3(.0,.55*(twist-.5),0.));
+ float fibre=1.+.22*smoothstep(3.,9.,wide)*sin(s*410.+v*9.+k*7.)*sin(s*173.+k);
+ float L=left(e,T),d=L-s,on=heat(e,T),was=step(0.,T-lit[e]);
+ float edge=.010*sin(v*5.+k*3.+T*.4)+.006*sin(v*11.-T*.7);
+ float charred=was*smoothstep(.17,.07,d+edge*1.6)*smoothstep(0.,7.,T-lit[e]);
+ vec3 paper=mix(vec3(.62,.58,.52),vec3(.80,.76,.69),twist)*fibre;paper=mix(paper,vec3(.30,.27,.25),smoothstep(.03,.0,abs(s-.035))*.8);
+ vec3 al=mix(paper,vec3(.055,.045,.042),charred);
+ vec3 c=al*(vec3(.085,.115,.170)*(.25+.75*max(0.,dot(n,normalize(vec3(-.55,.5,.65)))))+vec3(.012,.016,.023));   // 희미한 달빛
+ for(int i=0;i<COUNT+GAPS;i++){vec3 r=lamp[i].xyz+vec3(0.,-.03,.05)-w;float q=dot(r,r);c+=al*FLAME*lamp[i].w*(.25+.75*max(0.,dot(n,r/sqrt(q))))*.17/(.035+q);}
+ c+=paper*FLAME*on*.55*exp(-max(d-.06,0.)/.09)*(1.-charred);                       // 종이에 배어드는 빛
+ float grain=.55+.45*sin(v*7.+s*260.+T*1.3)*sin(s*190.-T*2.1+v*4.);
+ c+=vec3(1.,.24,.03)*on*4.2*grain*exp(-max(d+edge*.7,0.)/.022);                    // 타는 끝
+ c+=vec3(1.,.50,.15)*on*7.*exp(-max(d,0.)/.009);
+ c+=vec3(1.,.25,.04)*was*(1.-on)*.35*smoothstep(BURN+9.,BURN-2.,T-lit[e])*step(BURN-8.,T-lit[e])*grain*exp(-d/.03); // 남은 잉걸
+ c+=vec3(1.,.42,.12)*glint*(1.-was)*exp(-d/.05)*(.5+.5*sin(T*1.6-k*.9));
+ o=vec4(c*a*fresh,a);}`),1);
+
+// ── 줄을 타고 옮겨가는 불 ─────────────────────────────
+put(strip(28,COUNT-1),mat(`
+out float v,x;out float on;
+void main(){int g=gl_InstanceID;v=position.y;x=position.x;on=creeping(g,T);float t=T-v*1.5;vec3 p=creep(g,t),q=creep(g,t+.04)-creep(g,t-.04);
+ vec2 d=normalize(q.xy+vec2(1e-5,0.));vec4 c=see(p);float px=max(.009*unit()*(1.-.6*v),1.3);
+ c.xy+=(vec2(-d.y,d.x)*x*px+d*px*(v==0.?1.:0.))*2./res*c.w;gl_Position=on>0.?c:vec4(2.,2.,2.,1.);}`,`
+in float v,x,on;void main(){float a=exp(-x*x*3.5)*on;o=vec4((vec3(1.,.42,.11)*9.*exp(-v*18.)+vec3(1.,.17,.02)*.9*(1.-v)*(1.-v))*a,0.);}`),2);
+
+// ── 불씨 ─────────────────────────────────────────────
+// 저장하는 상태가 없습니다. 태어난 뒤 지난 시간만으로 위치를 구하고,
+// 궤적은 같은 공식에 조금 이른 시각을 넣어 그립니다.
+const SPARK=`
+const float CYCLE=${f(CYCLE)};
+int em;float tb,age,fall,drag,carry,hit,life;vec3 from,push;vec4 a,b,c;
+bool born(){int id=gl_InstanceID;bool f=id>=${PER*COUNT};em=f?COUNT+(id-${PER*COUNT})%GAPS:id%COUNT;
+ float ph=rnd(uint(id)*7u+3u).x*CYCLE,n=floor((T-ph)/CYCLE);tb=n*CYCLE+ph;age=T-tb;
+ uint s=uint(id)*2654435u+uint(int(n)+64)*40503u;a=rnd(s);b=rnd(s+77u);c=rnd(s+991u);
+ float rate;if(f){int g=em-COUNT;rate=creeping(g,tb)*.8;from=creep(g,tb);}
+ else{rate=heat(em,tb);rate*=.62+.38*sin(tb*3.1+float(em)*2.)*sin(tb*1.3+float(em));from=tip(em,tb)+vec3((a.w-.5)*.03,.02*b.w,(b.w-.5)*.03);}
+ if(a.x>rate)return false;
+ float ang=6.2832*a.y,sp=(f?.16:.50)*sqrt(a.z)*(1.+1.7*step(.92,b.x));       // 가끔 하나씩 멀리 튐
+ push=vec3(cos(ang)*sp,mix(-.55,.62,b.y*b.y)*(f?.4:1.),sin(ang)*sp*1.7);
+ fall=mix(.36,1.40,pow(b.z,1.3));drag=mix(3.2,1.5,b.z);carry=mix(1.25,.45,b.z)*(.8+.4*c.x);   // 가벼울수록 느리고 바람을 더 탐
+ life=f?.5+1.1*c.y:mix(1.1,CYCLE-.3,pow(c.y,.75));
+ // 수면에 닿는 시각 (뉴턴법)
+ float g=(push.y+fall)/drag;hit=(from.y+g)/fall;for(int i=0;i<3;i++){float x=exp(-drag*hit);hit-=(from.y+g*(1.-x)-fall*hit)/(g*drag*x-fall);}
+ return true;}
+vec3 fly(float t){float s=(1.-exp(-drag*t))/drag,k=1.7*(1.-exp(-t*.45))*(1.-exp(-t*2.));
+ vec3 p=from+push*s;p.y=from.y+(push.y+fall)*s-fall*t;
+ p.x+=carry*(blown(tb+t)-blown(tb))*t/(t+.25);
+ p.xz+=k*vec2(.085,.12)*vec2(sin(t*(1.3+1.7*c.z)+c.w*6.28)-sin(c.w*6.28),cos(t*(1.2+1.5*c.w)+c.z*6.28))*(1.6-b.z);
+ return p;}
+`;
+const sparkCount=PER*COUNT+FUSE*(COUNT-1);
+put(strip(SEG,sparkCount),mat(SPARK+`
+out vec2 q;out vec3 hue;
+void main(){gl_Position=vec4(2.,2.,2.,1.);q=vec2(0.);hue=vec3(0.);if(!born())return;
+ float tail=mix(.07,.24,c.x*c.x),end=min(hit,life);if(age>hit+tail||age>life)return;
+ float v=position.y,t=clamp(age-v*tail,0.,hit);vec3 p=fly(t),d3=fly(t+.012)-fly(t-.012);
+ vec4 s=see(p);vec2 d=normalize(d3.xy+vec2(0.,-1e-5));
+ float big=mix(.0013,.0036,a.w*a.w*a.w)*unit(),core=max(big,.48),px=core*1.9+.55;
+ q=vec2(position.x,v);
+ s.xy+=(vec2(-d.y,d.x)*position.x*px*(1.-.25*v)+d*core*(v==0.?1.4:0.))*2./res*s.w;gl_Position=s;
+ float x=clamp(age/life,0.,1.),cool=smoothstep(0.,1.,x*.75+.25*clamp(age/2.6,0.,1.));
+ hue=mix(vec3(1.,.335,.060),vec3(1.,.225,.028),smoothstep(0.,.30,cool));hue=mix(hue,vec3(1.,.115,.010),smoothstep(.3,.95,cool));
+ float lum=mix(.55,7.5,pow(c.w,3.4))*mix(1.25,.85,cool)*(1.-smoothstep(.72,1.,x))*(.25+.75*smoothstep(0.,.22,age))*smoothstep(0.,.03,age);
+ lum*=1.+.38*sin(age*(9.+14.*c.z)+c.x*40.);                      // 깜박임
+ lum*=min(1.,big/core*.8+.35)*(em>=COUNT?.6:1.);
+ if(age>hit)lum*=.7;hue*=lum;}`,`
+in vec2 q;in vec3 hue;void main(){float x=q.x,v=q.y;o=vec4(hue*exp(-x*x*3.6)*pow(1.-v,1.3)*1.7,0.);}`),3);
+
+// 수면에 닿아 꺼질 때 잠깐 번지는 빛
+const dieGeo=new THREE.InstancedBufferGeometry();dieGeo.setAttribute('position',new THREE.Float32BufferAttribute([-1,-1,0,1,-1,0,1,1,0,-1,1,0],3));dieGeo.setIndex([0,1,2,0,2,3]);dieGeo.instanceCount=sparkCount;
+put(dieGeo,mat(SPARK+`
+out vec2 q;out float k,r;
+void main(){gl_Position=vec4(2.,2.,2.,1.);q=position.xy;k=0.;r=0.;if(!born()||hit>life)return;float t=age-hit;if(t<0.||t>.9)return;
+ vec3 p=fly(hit);p.y=0.;r=t/.9;float w=mix(.012,.13,sqrt(r))*unit(),h=max(w*CAMY/(CAMZ-p.z),1.);
+ vec4 s=see(p);s.xy+=q*vec2(w,h)*2./res*s.w;gl_Position=s;k=(1.-r)*(1.-r)*mix(.25,1.1,c.w*c.w)*(1.-.6*hit/life);}`,`
+in vec2 q;in float k,r;void main(){float d=length(q),ring=exp(-pow((d-.72)/.26,2.)),core=exp(-d*d*7.)*(1.-smoothstep(0.,.35,r));
+ o=vec4(vec3(1.,.27,.05)*k*(ring*.45+core*1.8),0.);}`),4);
+
+// ── 공간에 떠다니는 불티 ─────────────────────────────
+// 불을 붙이기 전부터 떠 있습니다. 작은 반짝임, 기울어진 타원, 옅고 큰 원 세 가지이고,
+// 이웃끼리 같은 공기 흐름에 실려 갑니다. 수면 반사에 섞이지 않도록 따로 그립니다.
+const nearScene=new THREE.Scene();
+{const o=new THREE.Mesh(strip(1,NEAR),mat(`
+uniform vec4 lamp[COUNT+GAPS];const float DRIFT=${f(DRIFT)},MEANW=${f(MEAN)};
+out vec2 q;out float px,rim,seed;out vec3 hue;
+// 소용돌이치는 흐름: 자리(p)가 가까우면 비슷하게 움직임
+vec2 flow(vec2 p,float t){return .30*vec2(.45,-.89)*sin(dot(p,vec2(1.78,.90))+t*.21+.4)+.17*vec2(.94,.34)*sin(dot(p,vec2(-1.0,2.76))+t*.37+2.1)+.075*vec2(-.6,.8)*sin(dot(p,vec2(3.9,2.9))-t*.63+4.);}
+void main(){gl_Position=vec4(2.,2.,2.,1.);q=vec2(0.);px=1.;rim=seed=0.;hue=vec3(0.);
+ int i=gl_InstanceID;uint id=uint(i)+700001u;vec4 z=rnd(id*5u);float cyc=mix(11.,19.,z.y),ph=z.x*cyc,n=floor((T-ph)/cyc),tb=n*cyc+ph,t=T-tb,x=t/cyc;
+ uint s=id*2654435u+uint(int(n)+64)*40503u;vec4 a=rnd(s),b=rnd(s+77u),c=rnd(s+991u);seed=a.w*50.;
+ float kind=float(i%20);bool big=kind<2.,mid=!big&&kind<8.;                       // 큰 원 10%, 타원 30%, 반짝임 60%
+ float near=big?1.5:mid?1.05:.72;                                             // 가까울수록 빨리 지나감
+ vec2 p0=vec2((a.x*2.-1.)*(asp+.15),a.y*2.1-1.05),p=p0;                             // 화면 높이의 절반이 1
+ p+=near*(flow(p0,T)-flow(p0,tb)+vec2(b.x-.5,b.y-.42)*.045*t+vec2(DRIFT,0.)*(blown(T)-blown(tb)-MEANW*cyc*.5));
+ p+=.018*near*(sin(t*mix(vec2(.5),vec2(1.3),b.zw)+c.xy*6.28)-sin(c.xy*6.28));
+ float h=res.y*.5,flip=t*mix(.5,1.5,c.z)*(big?.35:1.)+c.w*6.28,turn=abs(cos(flip));     // 얇은 조각이 천천히 뒤집힘
+ float size=big?mix(.0085,.0190,a.z*a.z):mid?mix(.0042,.0082,a.z):mix(.0018,.0040,a.z*a.z);
+ px=max(size*h,.75);float thin=big?mix(.86,1.,turn):mid?mix(.60,1.,turn):mix(.45,1.,turn);
+ float ang=c.x*3.14+.25*sin(t*.4+c.y*6.);vec2 u=vec2(cos(ang),sin(ang)),v=vec2(-u.y,u.x);
+ q=vec2(position.x,position.y*2.-1.)*(1.+1.5/px);
+ vec2 at=p*h+(u*q.x+v*q.y*thin)*px;gl_Position=vec4(at/vec2(h*asp,h),0.,1.);rim=big?1.:mid?.55:0.;
+ float glint=pow(turn,big?1.:mid?2.:5.),lum=big?mix(.020,.075,b.z*b.z)*mix(.7,1.,glint):mid?mix(.16,.62,b.z*b.z)*mix(.35,1.,glint)*(b.w>.88?2.6:1.):mix(.7,3.2,b.z*b.z)*mix(.14,1.,glint);
+ lum*=smoothstep(0.,.14,x)*(1.-smoothstep(.82,1.,x));
+ vec3 tone=big?mix(vec3(1.,.30,.075),vec3(1.,.44,.15),c.y):mid?mix(vec3(1.,.36,.10),vec3(1.,.62,.30),c.y):mix(vec3(1.,.40,.11),vec3(1.,.70,.38),c.y);
+ // 낙화가 시작되면 가까운 불빛을 받아 더 밝고 붉어짐
+ vec2 wall=vec2(p.x*th*CAMZ,CAMY+(p.y-shift)*th*CAMZ);float fire=0.;for(int k=0;k<COUNT;k++){vec2 d=wall-lamp[k].xy;fire+=lamp[k].w*.5/(.5+dot(d,d));}
+ hue=mix(tone,vec3(1.,.25,.035),min(fire*.9,.8))*lum*(1.+min(fire,1.6)*.8);}`,`
+in vec2 q;in float px,rim,seed;in vec3 hue;
+void main(){float r=length(q),aa=max(1./px,.10);float disc=1.-smoothstep(1.-aa,1.+aa*.6,r);
+ float edge=smoothstep(.55,.90,r)*rim*.55,skin=1.+rim*.13*(sin(q.x*2.3+q.y*1.1+seed)+.6*sin(q.y*3.1-q.x*1.4-seed*1.7));   // 밝은 테와 고르지 않은 표면
+ o=vec4(hue*disc*(1.-.18*rim+edge)*skin,0.);}`));o.frustumCulled=false;nearScene.add(o)}
+
+// ── 후처리 ───────────────────────────────────────────
+const flat=new THREE.Scene(),quad=new THREE.Mesh(new THREE.PlaneGeometry(2,2));quad.frustumCulled=false;flat.add(quad);
+const pass=(uniforms,body,head='precision highp float;precision highp sampler2D;')=>new THREE.ShaderMaterial({glslVersion:THREE.GLSL3,uniforms,depthTest:false,depthWrite:false,
+  vertexShader:'out vec2 uv0;void main(){uv0=position.xy*.5+.5;gl_Position=vec4(position.xy,0.,1.);}',fragmentShader:head+'in vec2 uv0;out vec4 o;'+body});
+const add=m=>{m.transparent=true;m.blending=THREE.CustomBlending;m.blendSrc=m.blendDst=THREE.OneFactor;return m};
+const target=(mips)=>new THREE.WebGLRenderTarget(4,4,{type:THREE.HalfFloatType,format:THREE.RGBAFormat,depthBuffer:false,generateMipmaps:!!mips,minFilter:mips?THREE.LinearMipmapLinearFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter});
+const things=target(true),full=target(),glow=Array.from({length:6},()=>target());
+
+// 밤공기와 수면을 그리고 그 위에 줄·낙화봉·불씨를 얹습니다
+const night=pass({...U,tex:{value:things.texture}},`
+uniform sampler2D tex;
+float n2(vec2 p){ivec2 i=ivec2(floor(p));vec2 k=fract(p);k=k*k*k*(k*(k*6.-15.)+10.);
+ #define H(a,b) (float(mixh(uint(i.x+a)+mixh(uint(i.y+b)))>>8)/16777216.)
+ return mix(mix(H(0,0),H(1,0),k.x),mix(H(0,1),H(1,1),k.x),k.y);}
+vec2 slope(vec2 p){float e=.35;float a=n2(p);return vec2(n2(p+vec2(e,0.))-a,n2(p+vec2(0.,e))-a)/e;}
+// 연기 섞인 공기가 불빛에 물드는 정도 (줄이 걸린 면 위의 한 점)
+float air(vec2 p){float s=0.;for(int i=0;i<COUNT+GAPS;i++){vec4 l=lamp[i];if(l.w<=0.)continue;vec2 d=p-l.xy;float near=.050/(.055+dot(d,d));
+  float down=clamp(-d.y/max(l.y,.1),0.,1.);vec2 c=p-vec2(l.x+wind(T-.8)*.55*down*down,l.y*(1.-down));
+  float column=i<COUNT?.115/(.16+dot(c,c)*1.6)*(1.-.62*down):0.;s+=l.w*(near+column);}return s;}
+float smoke(vec2 p){vec2 d=vec2(blown(T)*.5,T*.10);return .55*n2(p*1.15-d*1.15)+.30*n2(p*2.6-d*2.9+7.)+.15*n2(p*5.7-d*6.5+19.);}
+void main(){
+ vec2 nd=uv0*2.-1.;vec3 dir=vec3(nd.x*th*asp,(nd.y-shift)*th,-1.);vec2 wall=vec2(dir.x*CAMZ,CAMY+dir.y*CAMZ);
+ vec4 s=texture(tex,uv0);float m=smoke(wall),ha=air(wall)*(.35+1.3*m);
+ vec3 skyc=mix(vec3(.0016,.0022,.0040),vec3(.0004,.0006,.0012),smoothstep(0.,.32,dir.y));
+ float veil=mix(.62,1.,.5+.25*sin(wall.x*.55+wall.y*.8+T*.07)+.25*sin(wall.x*-.38+wall.y*1.1-T*.05+2.))*(.86+.28*m)*(.12+.88*exp(-pow((wall.y-.7)/2.1,2.)))*(1.-.55*smoothstep(.35,1.25,abs(nd.x)));   // 처음부터 옅게 깔린 따뜻한 공기
+ skyc+=vec3(1.,.44,.155)*(.0004+.0068*veil);
+ vec3 col=skyc+vec3(1.,.235,.035)*ha*.0095;
+ if(dir.y<0.){
+  float r=CAMY/-dir.y;vec3 P=vec3(dir.x*r,0.,CAMZ-r);float dz=2.*th*r*r/(CAMY*res.y);
+  // 잔물결. 멀어서 한 픽셀에 뭉치는 물결은 흐림으로 바꿉니다
+  vec2 g=vec2(0.);float lost=0.,ba=T*.22;
+  vec4 oc[4]=vec4[4](vec4(.55,1.15,.050,.6),vec4(1.7,3.6,.036,1.),vec4(4.6,10.5,.026,1.7),vec4(13.,29.,.016,2.6));
+  for(int i=0;i<4;i++){vec4 q=oc[i];float keep=exp(-pow(q.y*dz*1.5,2.));vec2 k=slope(P.xz*q.xy+vec2(ba*.55*q.w+float(i)*17.,ba*q.w+float(i)*5.));g+=k*q.z*1.5*keep;lost+=q.z*(1.-keep);}
+  vec3 v=normalize(dir);float F=.02+.98*pow(1.-abs(v.y),5.);
+  vec3 n=normalize(vec3(-g.x*.55,1.,-g.y)),R=reflect(v,n);R.y=abs(R.y)+.002;
+  vec3 ref=mix(vec3(.0016,.0022,.0040),vec3(.0004,.0006,.0012),smoothstep(0.,.32,R.y))*(1.+7.*max(0.,-g.y+.01));
+  float den=R.z-SLANT*R.x,go=(SLANT*P.x-P.z)/den;
+  if(go>0.&&go<60.){vec3 Q=P+R*go;float sp=(.010+.55*lost)*go+.012,mip=clamp(log2(sp*unit()*.55),0.,5.5),j=fract(52.98*fract(dot(gl_FragCoord.xy,vec2(.0671,.00584))))-.5;vec3 sum=vec3(0.);float ws=0.;
+   for(int i=-3;i<=3;i++){float k=float(i)*.62+j*.3,w=exp(-k*k*.35);vec3 q=Q+vec3(0.,k*sp,0.);q.y=abs(q.y);vec2 z=toUV(q);float in1=smoothstep(0.,.03,z.x)*smoothstep(1.,.97,z.x)*smoothstep(1.,.97,z.y);sum+=min(textureLod(tex,z,mip).rgb,vec3(9.))*in1*w;ws+=w;}
+   ref+=sum/ws*1.05+vec3(1.,.235,.035)*air(Q.xy)*.020;}
+  ref+=vec3(1.,.42,.14)*.0030*(.4+veil)*(1.+9.*max(0.,-g.y));
+  col=mix(vec3(.0010,.0016,.0024),ref,F)+vec3(1.,.235,.035)*ha*.0016;
+  col=mix(col,skyc+vec3(1.,.235,.035)*ha*.0095,exp(dir.y*85.));                      // 수평선의 옅은 물안개
+ }
+ o=vec4(col*(1.-s.a)+s.rgb,1.);}`,COMMON+LIGHT);
+const down=pass({tex:{value:null},px:{value:new THREE.Vector2()},first:{value:0}},`
+uniform sampler2D tex;uniform vec2 px;uniform float first;
+vec3 g(float x,float y){vec3 c=texture(tex,uv0+vec2(x,y)*px).rgb;return first>.5?c/(1.+max(c.r,max(c.g,c.b))*.12):c;}
+void main(){vec3 c=g(0.,0.)*.125+(g(-1.,-1.)+g(1.,-1.)+g(-1.,1.)+g(1.,1.))*.125+(g(-2.,0.)+g(2.,0.)+g(0.,-2.)+g(0.,2.))*.0625+(g(-2.,-2.)+g(2.,-2.)+g(-2.,2.)+g(2.,2.))*.03125;o=vec4(c,1.);}`);
+const up=add(pass({tex:{value:null},px:{value:new THREE.Vector2()},k:{value:1}},`
+uniform sampler2D tex;uniform vec2 px;uniform float k;
+#define g(x,y) texture(tex,uv0+vec2(x,y)*px).rgb
+void main(){o=vec4(k*(g(0.,0.)*.25+(g(-1.,0.)+g(1.,0.)+g(0.,-1.)+g(0.,1.))*.125+(g(-1.,-1.)+g(1.,-1.)+g(-1.,1.)+g(1.,1.))*.0625),1.);}`));
+const film=pass({tex:{value:full.texture},glow:{value:glow[0].texture},fade:{value:0},T:U.T},`
+uniform sampler2D tex,glow;uniform float fade,T;
+void main(){vec3 c=texture(tex,uv0).rgb+texture(glow,uv0).rgb*.10;c*=1.3;
+ float m=max(c.r,max(c.g,c.b));c=mix(c,vec3(m),smoothstep(3.,22.,m)*.22);c=1.-exp(-c*1.15);           // 아주 밝은 곳만 희게
+ vec2 d=uv0-.5;c*=1.-.55*dot(d,d);c*=fade;
+ c=mix(c*12.92,1.055*pow(max(c,1e-5),vec3(1./2.4))-.055,step(.0031308,c));
+ float n=fract(52.9829189*fract(dot(gl_FragCoord.xy+fract(T*7.)*vec2(61.,37.),vec2(.06711056,.00583715))));o=vec4(c+(n-.5)/255.*1.6,1.);}`);
+const run=(m,to,clear)=>{quad.material=m;renderer.setRenderTarget(to);if(clear)renderer.clear();renderer.render(flat,eye)};
+
+// ── 화면 맞추기 ───────────────────────────────────────
+let W=0,H=0,quality=1;const V={};
+const project=(x,y,z)=>{const w=CAM.z-z;return[(x/(V.th*V.asp*w)*.5+.5)*W,(.5-((y-CAM.y)/(V.th*w)+V.shift)*.5)*H]};
+const fit=()=>{W=innerWidth;H=innerHeight;if(!W||!H)return;const a=W/H,tall=Math.min(1,Math.max(0,(1.25-a)/.78)),span=5.5+1.7*tall,base=.31-.02*tall;
+  const d=Math.min(devicePixelRatio||1,2,Math.sqrt((phone?1.35e6:3.2e6)/(W*H)))*quality;renderer.setPixelRatio(d);renderer.setSize(W,H,false);
+  const w=canvas.width,h=canvas.height;things.setSize(w,h);full.setSize(w,h);glow.forEach((t,i)=>t.setSize(Math.max(2,w>>i+1),Math.max(2,h>>i+1)));
+  V.th=U.th.value=span/2/CAM.z;V.asp=U.asp.value=w/h;V.shift=U.shift.value=2*base-1+CAM.y*2/span;U.res.value.set(w,h);
+  U.ropeY.value=2.98+1.22*tall;U.space.value=Math.min(1.28,.178*span*a);place()};
+
+// ── 불의 진행 ─────────────────────────────────────────
+const lit=U.lit.value,fuse=U.fuse.value,NEVER=1e6;let T=0,spread=[],state='wait',fade=0,fadeTo=1,touched=false;
+const wind=t=>GUST.reduce((s,g)=>s+g[0]*Math.sin(g[1]*t+g[2]),MEAN);
+const hang=e=>(e-(COUNT-1)/2)*U.space.value;
+const rope=(x,t)=>[x,U.ropeY.value+.013*x*x-.010*x+.010*Math.sin(t*.9+x*1.3)*wind(t)*2,SLANT*x+.03*wind(t-.3)];
+const rod=(e,s,t)=>{const a=.13*wind(t-.25)+.012*Math.sin(t*1.7+e*2.1)+.035*Math.sin(e*2.7+.6),p=rope(hang(e),t);return[p[0]+Math.sin(a)*s+.016*Math.sin(s*5.5+e*1.9)-.016*Math.sin(e*1.9),p[1]-Math.cos(a)*s,p[2]]};
+const left=(e,t)=>LEN*(1-.80*Math.min(1,Math.max(0,(t-lit[e]-1)/BURN)));
+const smooth=(a,b,x)=>{x=Math.min(1,Math.max(0,(x-a)/(b-a)));return x*x*(3-2*x)};
+const heat=(e,t)=>{const a=t-lit[e];return a<0?0:smooth(0,4.5,a)*(1-smooth(BURN-7,BURN+1,a))*(.78+.15*Math.sin(t*1.1+e*1.7)+.10*Math.sin(t*2.7+e*1.7*2.3))};
+const creep=(g,t)=>{const u=Math.min(1,Math.max(0,(t-fuse[g].x)/CREEP)),r=fuse[g].y>0,a=r?g:g+1,b=r?g+1:g;
+  if(u<.22)return rod(a,left(a,t)*(1-u/.22),t);if(u<.78)return rope(hang(a)+(hang(b)-hang(a))*(u-.22)/.56,t);return rod(b,LEN*(u-.78)/.22,t)};
+const light=(e,at=T)=>{if(state==='reset'||lit[e]<NEVER)return;lit[e]=at;buttons[e].disabled=true;if(!touched){touched=true;$('hint').classList.remove('on')}state='burn'};
+const step=dt=>{T+=dt;
+  if(state!=='burn')return;
+  for(let e=0;e<COUNT;e++)if(T-lit[e]>WAIT&&!spread[e]){spread[e]=true;for(const r of[1,-1]){const b=e+r,g=r>0?e:e-1;if(b>=0&&b<COUNT&&lit[b]===NEVER&&fuse[g].x===NEVER)fuse[g].set(T,r)}}
+  for(let g=0;g<COUNT-1;g++)if(T-fuse[g].x>CREEP)light(fuse[g].y>0?g+1:g,fuse[g].x+CREEP);
+  if(Math.max(...lit)<NEVER&&T-Math.max(...lit)>BURN+5){state='done';$('again').classList.add('on')}};
+const reset=()=>{if(state!=='done')return;state='reset';fadeTo=0;$('again').classList.remove('on')};
+const hangNew=()=>{const again=document.activeElement===$('again');T=0;lit.fill(NEVER);fuse.forEach(v=>v.set(NEVER,1));spread=[];buttons.forEach(b=>b.disabled=false);state='wait';fadeTo=1;if(again)buttons[0].focus({preventScroll:true})};
+
+// 낙화봉마다 투명한 버튼을 겹쳐, 손가락으로도 키보드로도 누를 수 있게 합니다
+const names=['첫','두','세','네','다섯'];
+const buttons=Array.from({length:COUNT},(_,e)=>{const b=document.createElement('button');b.setAttribute('aria-label',(names[e]||e+1)+' 번째 낙화봉에 불 붙이기');
+  b.addEventListener('pointerdown',ev=>{if(ev.button===0)light(e)});b.addEventListener('click',()=>light(e));$('sticks').append(b);return b});
+const place=()=>buttons.forEach((b,e)=>{const[x,y]=project(...rod(e,0,T)),[,y2]=project(...rod(e,LEN,T)),gap=Math.abs(project(hang(1),0,0)[0]-project(hang(0),0,0)[0]),w=Math.min(gap,120);
+  Object.assign(b.style,{left:x-w/2+'px',top:y-26+'px',width:w+'px',height:y2-y+66+'px'})});
+$('again').onclick=reset;
+
+// ── 그리기 ───────────────────────────────────────────
+const lamps=()=>{for(let i=0;i<COUNT*2-1;i++){const l=U.lamp.value[i];if(i<COUNT){const h=heat(i,T);if(h>0)l.set(...rod(i,left(i,T),T),h);else l.w=0}
+  else{const g=i-COUNT,a=T-fuse[g].x,h=a<0?0:smooth(0,.5,a)*(1-smooth(CREEP-.1,CREEP+.5,a));if(h>0)l.set(...creep(g,T),h*.10);else l.w=0}}};
+const draw=()=>{
+  U.T.value=T;U.glint.value+=((touched?0:.55)-U.glint.value)*.02;lamps();film.uniforms.fade.value=fade*fade*(3-2*fade);
+  renderer.setRenderTarget(things);renderer.clear();renderer.render(scene,eye);
+  run(night,full);renderer.render(nearScene,eye);
+  let src=full;down.uniforms.first.value=1;for(const t of glow){down.uniforms.tex.value=src.texture;down.uniforms.px.value.set(1/src.width,1/src.height);run(down,t);src=t;down.uniforms.first.value=0}
+  for(let i=glow.length-1;i>0;i--){up.uniforms.tex.value=glow[i].texture;up.uniforms.px.value.set(1/glow[i].width,1/glow[i].height);up.uniforms.k.value=[1,.85,.8,.75,.7,.6][i];run(up,glow[i-1])}
+  run(film,null)};
+// 프레임이 계속 밀리면 픽셀 수를 줄입니다. 줄여도 빨라지지 않으면
+// (저전력 모드처럼 기기가 30프레임으로 묶은 경우) 원래 화질로 되돌립니다
+let sum=0,frames=0,before=0,settled=false;
+const pace=real=>{if(settled||real>.5)return;sum+=real;if(++frames<60)return;const mean=sum/frames;sum=frames=0;
+  if(before&&mean>before*.9){quality=Math.min(1,quality/.72);settled=true;fit();return}
+  if(mean>.024&&quality>.5){before=mean;quality*=.72;fit()}else before=0};
+let last=0,lost=false;
+const frame=now=>{requestAnimationFrame(frame);const real=(now-last)/1000;last=now;if(document.hidden||lost||!W)return;const dt=Math.min(Math.max(real,0),1/15);
+  step(dt);fade+=Math.sign(fadeTo-fade)*Math.min(Math.abs(fadeTo-fade),dt/1.4);if(state==='reset'&&fade===0)hangNew();
+  draw();
+  pace(real)};
+canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();lost=true});canvas.addEventListener('webglcontextrestored',()=>{lost=false;fit()});
+addEventListener('resize',fit);
+fit();setTimeout(()=>{if(!touched)$('hint').classList.add('on')},1600);requestAnimationFrame(t=>{last=t;frame(t)});
+window.nakhwa={light,skip:s=>{for(let i=0;i<s*30;i++)step(1/30);fade=fadeTo;draw()},get state(){return{T,state,quality,lit:[...lit]}}};
+}
+</script>
+</body>
+</html>
